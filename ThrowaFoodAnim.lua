@@ -23,15 +23,17 @@ local states = {
     espFood = false,
     speed = false,
     infJump = false,
-    antiAfk = false
+    antiAfk = false,
+    autoEquipBest = false,
+    autoUpgradePetSlots = false
 }
 
 local walkSpeedValue = 24
-local selectedArea = nil
 local remoteCache = {}
 local antiAfkConn = nil
 local infJumpConn = nil
 local espCache = {}
+local isRespawningCycle = false
 
 -- // PARENT GUI AMAN //
 local function getParentGui()
@@ -243,88 +245,6 @@ local function createActionBtn(parentRow, text, onClick)
     return btn
 end
 
--- Helper Dropdown Button
-local function createDropdownBtn(parentRow, defaultLabel, getOptionsFn, onSelectFn)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0.25, -4, 1, 0)
-    btn.BackgroundColor3 = Color3.fromRGB(42, 52, 70)
-    btn.Text = defaultLabel
-    btn.TextColor3 = Color3.fromRGB(220, 240, 255)
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 8
-    btn.TextWrapped = true
-    btn.Parent = parentRow
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-    local stroke = Instance.new("UIStroke", btn)
-    stroke.Thickness = 1
-    stroke.Color = Color3.fromRGB(85, 145, 225)
-
-    local dropMenu = nil
-
-    btn.MouseButton1Click:Connect(function()
-        if dropMenu and dropMenu.Parent then
-            dropMenu:Destroy()
-            dropMenu = nil
-            return
-        end
-
-        local options = getOptionsFn()
-        if #options == 0 then
-            options = { "None" }
-        end
-
-        dropMenu = Instance.new("Frame")
-        dropMenu.Name = "MeknoyuDropdown"
-        dropMenu.Size = UDim2.new(0, 148, 0, math.min(#options * 24 + 6, 150))
-        dropMenu.Position = UDim2.new(0, btn.AbsolutePosition.X - screenGui.AbsolutePosition.X, 0, btn.AbsolutePosition.Y - screenGui.AbsolutePosition.Y + btn.AbsoluteSize.Y + 4)
-        dropMenu.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
-        dropMenu.ZIndex = 50
-        dropMenu.Parent = screenGui
-        Instance.new("UICorner", dropMenu).CornerRadius = UDim.new(0, 6)
-
-        local dStroke = Instance.new("UIStroke", dropMenu)
-        dStroke.Thickness = 1.4
-        dStroke.Color = Color3.fromRGB(255, 130, 45)
-
-        local scroll = Instance.new("ScrollingFrame")
-        scroll.Size = UDim2.new(1, -6, 1, -6)
-        scroll.Position = UDim2.new(0, 3, 0, 3)
-        scroll.BackgroundTransparency = 1
-        scroll.ScrollBarThickness = 2
-        scroll.CanvasSize = UDim2.new(0, 0, 0, #options * 24)
-        scroll.ZIndex = 51
-        scroll.Parent = dropMenu
-
-        local dLayout = Instance.new("UIListLayout", scroll)
-        dLayout.Padding = UDim.new(0, 2)
-
-        for _, opt in ipairs(options) do
-            local itemBtn = Instance.new("TextButton")
-            itemBtn.Size = UDim2.new(1, 0, 0, 22)
-            itemBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 60)
-            itemBtn.Text = tostring(opt)
-            itemBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-            itemBtn.Font = Enum.Font.GothamBold
-            itemBtn.TextSize = 9
-            itemBtn.ZIndex = 52
-            itemBtn.Parent = scroll
-            Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 4)
-
-            itemBtn.MouseButton1Click:Connect(function()
-                btn.Text = tostring(opt)
-                if onSelectFn then onSelectFn(tostring(opt)) end
-                if dropMenu then
-                    dropMenu:Destroy()
-                    dropMenu = nil
-                end
-            end)
-        end
-    end)
-
-    return btn
-end
-
 -- ==========================================
 --        REMOTE & ANIMAL HELPERS
 -- ==========================================
@@ -444,41 +364,127 @@ local function equipFoodTool()
     return nil
 end
 
-local function getAreasList()
-    local list = {}
-    local seen = {}
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Model") or obj:IsA("Folder") then
-            local low = string.lower(obj.Name)
-            if string.find(low, "zone", 1, true) or string.find(low, "area", 1, true) or string.find(low, "map", 1, true) or string.find(low, "stage", 1, true) then
-                if not seen[obj.Name] then
-                    seen[obj.Name] = true
-                    table.insert(list, obj.Name)
+local function scoreBestTool(tool)
+    local low = string.lower(tool.Name)
+    local score = 0
+    if string.find(low, "best", 1, true) then score += 100 end
+    if string.find(low, "god", 1, true) or string.find(low, "divine", 1, true) or string.find(low, "celestial", 1, true) then score += 80 end
+    if string.find(low, "mythic", 1, true) or string.find(low, "legend", 1, true) then score += 60 end
+    if string.find(low, "mega", 1, true) or string.find(low, "ultra", 1, true) or string.find(low, "max", 1, true) then score += 40 end
+    if string.find(low, "strong", 1, true) or string.find(low, "power", 1, true) or string.find(low, "heavy", 1, true) then score += 25 end
+
+    for num in string.gmatch(low, "%d+") do
+        local n = tonumber(num)
+        if n then
+            score += math.min(n, 50)
+        end
+    end
+
+    return score
+end
+
+local function runEquipBest()
+    local char = LocalPlayer.Character
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not char or not backpack then return end
+
+    local bestTool = nil
+    local bestScore = -1
+
+    for _, container in ipairs({ backpack, char }) do
+        for _, item in ipairs(container:GetChildren()) do
+            if item:IsA("Tool") then
+                local sc = scoreBestTool(item)
+                if sc > bestScore then
+                    bestScore = sc
+                    bestTool = item
                 end
             end
         end
     end
-    return list
+
+    if bestTool and bestTool.Parent ~= char then
+        pcall(function()
+            bestTool.Parent = char
+        end)
+    end
+
+    fireKeywordRemotes({ "equipbest", "equip_best", "best" }, true)
+    fireKeywordRemotes({ "equip" }, bestTool and bestTool.Name or "Best")
 end
 
-local function teleportToAreaName(areaName)
-    if not areaName then return end
-    local target = Workspace:FindFirstChild(areaName, true)
+local function runUpgradePetSlots()
+    fireKeywordRemotes({ "upgradeslot", "upgrade_slot", "petslot", "pet_slot", "slots", "upgrade" }, "PetSlot", "Slot")
+    fireKeywordRemotes({ "upgradeslot", "upgrade_slot", "slots" })
+end
+
+local function teleportToWorkout()
     local hrp = getHrp()
-    if target and hrp then
-        local pos = target:IsA("BasePart") and target.Position or (target:IsA("Model") and target:GetPivot().Position or nil)
-        if not pos then
-            local part = target:FindFirstChildWhichIsA("BasePart", true)
-            if part then pos = part.Position end
-        end
-        if pos then
-            pcall(function()
-                hrp.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
-            end)
-            return
+    local bestPos = nil
+
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") or obj:IsA("Model") or obj:IsA("Folder") then
+            local low = string.lower(obj.Name)
+            if string.find(low, "workout", 1, true) or string.find(low, "training", 1, true) then
+                if obj:IsA("BasePart") then
+                    bestPos = obj.Position
+                    break
+                elseif obj:IsA("Model") then
+                    local ok, pivot = pcall(function() return obj:GetPivot() end)
+                    if ok and pivot then
+                        bestPos = pivot.Position
+                        break
+                    end
+                elseif obj:IsA("Folder") then
+                    local part = obj:FindFirstChildWhichIsA("BasePart", true)
+                    if part then
+                        bestPos = part.Position
+                        break
+                    end
+                end
+            end
         end
     end
-    fireKeywordRemotes({ "teleport", "area", "zone", "map" }, areaName)
+
+    if bestPos and hrp then
+        pcall(function()
+            hrp.CFrame = CFrame.new(bestPos + Vector3.new(0, 4, 0))
+        end)
+        return
+    end
+
+    fireKeywordRemotes({ "workout", "training", "teleport", "area", "zone" }, "Workout")
+end
+
+local function fastResetAndWaitRespawn()
+    if isRespawningCycle then return end
+    isRespawningCycle = true
+
+    local oldChar = LocalPlayer.Character
+    local hum = oldChar and oldChar:FindFirstChildOfClass("Humanoid")
+
+    pcall(function()
+        if hum then
+            hum.Health = 0
+        end
+        if oldChar then
+            oldChar:BreakJoints()
+        end
+    end)
+
+    local startWait = tick()
+    while (states.autoThrow or states.autoAimThrow) and (tick() - startWait < 6) do
+        local newChar = LocalPlayer.Character
+        local newHum = newChar and newChar:FindFirstChildOfClass("Humanoid")
+        local newHrp = newChar and newChar:FindFirstChild("HumanoidRootPart")
+        if newChar and newChar ~= oldChar and newHum and newHum.Health > 0 and newHrp then
+            break
+        end
+        task.wait(0.05)
+    end
+
+    task.wait(0.1)
+    isRespawningCycle = false
 end
 
 -- ==========================================
@@ -662,7 +668,7 @@ task.spawn(function()
 
             if aimPos then
                 fireKeywordRemotes({ "aim", "target", "lock" }, aimPos)
-                task.wait(0.06)
+                task.wait(0.03)
             end
 
             if tool then
@@ -674,8 +680,32 @@ task.spawn(function()
             else
                 fireKeywordRemotes({ "throw", "toss", "feed", "launch" })
             end
+
+            task.wait(0.12)
+            if states.autoThrow or states.autoAimThrow then
+                fastResetAndWaitRespawn()
+            end
+        else
+            task.wait(0.15)
         end
-        task.wait(0.2)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        if states.autoEquipBest then
+            runEquipBest()
+        end
+        task.wait(1.0)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        if states.autoUpgradePetSlots then
+            runUpgradePetSlots()
+        end
+        task.wait(0.8)
     end
 end)
 
@@ -777,11 +807,8 @@ createToggle(r2, "Esp Animals", "espAnimals")
 createToggle(r2, "Esp Food", "espFood")
 
 local r3 = createRow4(3)
-createDropdownBtn(r3, "Select Area", function()
-    return getAreasList()
-end, function(val)
-    selectedArea = val
-    teleportToAreaName(val)
+createActionBtn(r3, "Teleport Workout", function()
+    teleportToWorkout()
 end)
 createActionBtn(r3, "TP Nearest Animal", function()
     local _, part = findNearestAnimal()
@@ -792,14 +819,20 @@ createActionBtn(r3, "TP Nearest Animal", function()
         end)
     end
 end)
-createToggle(r3, "Speed", "speed", function(active)
-    applySpeed(active)
+createToggle(r3, "Auto Equip Best", "autoEquipBest", function(active)
+    if active then runEquipBest() end
 end)
-createToggle(r3, "Inf Jump", "infJump", function(active)
-    setInfJump(active)
+createToggle(r3, "Auto Upgrade Slots Pets", "autoUpgradePetSlots", function(active)
+    if active then runUpgradePetSlots() end
 end)
 
 local r4 = createRow4(4)
+createToggle(r4, "Speed", "speed", function(active)
+    applySpeed(active)
+end)
+createToggle(r4, "Inf Jump", "infJump", function(active)
+    setInfJump(active)
+end)
 createToggle(r4, "Anti Afk", "antiAfk", function(active)
     setAntiAfk(active)
 end)
